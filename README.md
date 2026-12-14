@@ -1,5 +1,7 @@
 # Aachen Termin Bot 
 
+本 fork 的 [Aachen Arkaden 居留预约监听与私信通知](termin_watch/README.md) 独立运行。以下为原项目介绍。
+
 Official site: https://noworneverev.github.io/aachen-termin-bot/
 
 Smooth out your appointment scheduling experience in Aachen with the help of notifications from respective Telegram Channels.
