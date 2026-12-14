@@ -92,11 +92,77 @@ def test_daily_and_cutoff(state, monkeypatch):
     assert state.checks == 1 and not state.reported
 
 
-@pytest.mark.parametrize(
-    "hour,failures,seconds", [(5, 0, 900), (6, 0, 300), (21, 1, 600), (22, 0, 900), (2, 12, 3600)]
-)
-def test_schedule(hour, failures, seconds):
-    assert seconds <= delay(NOW.replace(hour=hour), failures) <= seconds + 30
+def test_all_day_schedule_draws_fresh_intervals(state, monkeypatch):
+    draw = Mock(side_effect=[60, 120, 87])
+    monkeypatch.setattr(monitor.random, "randint", draw)
+    monkeypatch.setattr(monitor, "query", list)
+    now = NOW.replace(hour=23, minute=59)
+    state.started = now.timestamp()
+    for seconds in (60, 120, 87):
+        tick(state, now, CUTOFF, Mock())
+        assert state.next_query == now.timestamp() + seconds
+        assert draw.call_args.args == (60, 120)
+        now += timedelta(seconds=seconds)
+        tick(state, now - timedelta(milliseconds=1), CUTOFF, Mock())
+    assert draw.call_count == 3
+
+
+@pytest.mark.parametrize("hour", [0, 5, 6, 12, 21, 22, 23])
+def test_configured_range_at_any_hour(state, monkeypatch, hour):
+    monkeypatch.setattr(monitor, "query", list)
+    now = NOW.replace(hour=hour)
+    tick(
+        state,
+        now,
+        CUTOFF,
+        Mock(),
+        monitor.read_interval({"INTERVAL_MIN_SECONDS": "75", "INTERVAL_MAX_SECONDS": "80"}),
+    )
+    assert 75 <= state.next_query - now.timestamp() <= 80
+
+
+@pytest.mark.parametrize("lower,upper", [("0", "120"), ("100", "90"), ("bad", "120")])
+def test_invalid_config(lower, upper):
+    with pytest.raises(ValueError):
+        monitor.read_interval({"INTERVAL_MIN_SECONDS": lower, "INTERVAL_MAX_SECONDS": upper})
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_http_backoff_and_recovery(state, monkeypatch, status):
+    from termin_watch.query import page
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = b"blocked"
+    monkeypatch.setattr(monitor, "query", lambda: page(response))
+    tick(state, NOW, CUTOFF, Mock())
+    assert not state.paused and 600 <= state.next_query - NOW.timestamp() <= 630
+    tick(state, NOW + timedelta(minutes=5), CUTOFF, Mock())
+    assert state.checks == 1
+    later = NOW + timedelta(minutes=11)
+    tick(state, later, CUTOFF, Mock())
+    assert 1200 <= state.next_query - later.timestamp() <= 1230
+    monkeypatch.setattr(monitor, "query", list)
+    recovered = later + timedelta(minutes=21)
+    tick(state, recovered, CUTOFF, Mock())
+    assert state.failures == 0 and 60 <= state.next_query - recovered.timestamp() <= 120
+
+
+def test_captcha_on_forbidden_stops_immediately(state, monkeypatch):
+    from termin_watch.query import page
+
+    response = requests.Response()
+    response.status_code = 403
+    response._content = b'<input name="captcha">'
+    monkeypatch.setattr(monitor, "query", lambda: page(response))
+    messages = []
+    tick(state, NOW, CUTOFF, messages.append)
+    tick(state, NOW + timedelta(hours=2), CUTOFF, messages.append)
+    assert state.checks == 1 and state.paused and len(messages) == 1
+
+
+def test_exponential_backoff_cap():
+    assert 3600 <= delay(15) <= 3630
 
 
 def test_private_start_only(monkeypatch):
@@ -152,6 +218,7 @@ def test_bootstrap(monkeypatch, tmp_path, capsys):
     setup_telegram.setup()
     assert "123:dummy" not in str(ssh.call_args.args)
     assert "TELEGRAM_CHAT_ID=42" in ssh.call_args.kwargs["input"]
+    assert "INTERVAL_MIN_SECONDS=60\nINTERVAL_MAX_SECONDS=120" in ssh.call_args.kwargs["input"]
     output = capsys.readouterr()
     assert "ok=true" in output.out and "dummy" not in str(output)
     post.return_value.json.return_value = {"ok": False}
@@ -177,7 +244,18 @@ def test_every_telegram_message_has_one_booking_link(state, monkeypatch):
     messages = [request.kwargs["json"]["text"] for request in post.call_args_list]
     assert len(messages) == 5
     url = "https://termine.staedteregion-aachen.de/auslaenderamt/select2?md=1"
-    for text, expected in zip(messages, ["二月优先", "失败", "恢复", "验证码", "日报"], strict=True):
+    for text, expected in zip(
+        messages, ["二月优先", "失败", "恢复", "验证码", "日报"], strict=True
+    ):
         assert expected in text
         assert "2 人" in text and "数量选为 2" in text
         assert text.splitlines()[-1] == url and text.count(url) == 1
+
+
+def test_loop_wakes_for_deadline_even_after_delivery_failure(state):
+    state.next_query = 103.5
+    assert monitor.next_wait(state, 100, 10) == 3.5
+    assert monitor.next_wait(state, 100, 60) == 3.5
+    assert monitor.next_wait(state, 105, 10) == 0
+    state.paused = True
+    assert monitor.next_wait(state, 105, 10) == 10
