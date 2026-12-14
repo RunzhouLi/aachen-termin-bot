@@ -31,7 +31,7 @@ def page(response):
         'input[id*="captcha" i], .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form'
     ) or re.search(
         r"\bcaptcha\b|verify you are human|ich bin kein roboter|sicherheitsabfrage",
-        soup.get_text(" ", strip=True), re.I,
+        soup.get_text(" ", strip=True), re.IGNORECASE,
     ):
         raise Captcha("官网要求验证")
     if response.status_code != 200:
