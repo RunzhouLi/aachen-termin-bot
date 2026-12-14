@@ -12,7 +12,7 @@ from threading import Event
 import requests
 from dotenv import dotenv_values
 
-from .query import BERLIN, PLACE, SERVICE, Captcha, QueryError, query
+from .query import BERLIN, PEOPLE, PLACE, SERVICE, Captcha, QueryError, query
 from .telegram import DeliveryError, Telegram
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ def notify_slots(state, slots, now, cutoff, send):
     for index in range(0, len(fresh), 120):
         batch = fresh[index : index + 120]
         lines = [("⭐ 二月优先 " if s.startswith("2027-02-") else "") + s for s in batch]
-        text = f"{PLACE}，Trierer Straße 1\n{SERVICE} ×1（德国时间）\n"
+        text = f"{PLACE}，Trierer Straße 1\n{SERVICE}（德国时间）\n"
         send(text + "\n".join(lines) + "\n去官网手动预约")
         state.notified.extend(batch)
 
@@ -81,7 +81,7 @@ def check(state, now, cutoff, send):
     state.failed_since = 0
     state.last_success = now.timestamp()
     state.earliest = available[0].strftime("%Y-%m-%d %H:%M") if available else "明确无号"
-    logger.info("query ok count=%s earliest=%s", len(available), state.earliest)
+    logger.info("query ok people=%s count=%s earliest=%s", PEOPLE, len(available), state.earliest)
     notify_slots(state, available, now, cutoff, send)
 
 

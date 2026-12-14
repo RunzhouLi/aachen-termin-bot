@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 import requests
 
-from .query import ENTRY
+from .query import ENTRY, PEOPLE
 
 
 class DeliveryError(Exception):
@@ -57,7 +57,7 @@ class Telegram:
             self.token,
             "sendMessage",
             chat_id=self.chat_id,
-            text=f"{text}\n{ENTRY}",
+            text=f"{text}\n{PEOPLE} 人预约，请在官网第 2 步把数量选为 {PEOPLE}。\n{ENTRY}",
             link_preview_options={"is_disabled": True},
         )
         chat = result.get("chat", {})

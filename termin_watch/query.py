@@ -12,6 +12,7 @@ BERLIN = ZoneInfo("Europe/Berlin")
 BASE = "https://termine.staedteregion-aachen.de/auslaenderamt/"
 ENTRY = BASE + "select2?md=1"
 SERVICE = "Beratungs- und Antragsservice"
+PEOPLE = 2
 PLACE = "Ausländeramt Aachen - Aachen Arkaden"
 TIMEOUT = (10, 30)
 
@@ -53,13 +54,18 @@ def service_fields(soup):
     fields = {i["name"]: i.get("value") for i in form.select('input[type="hidden"][name]')}
     if not fields.get("mdt") or not fields.get("select_cnc"):
         raise QueryError("业务参数缺失")
-    return {**fields, choice["name"]: "1"}
+    return {**fields, choice["name"]: str(PEOPLE)}
+
+
+def selection(soup):
+    values = [" ".join(dd.stripped_strings) for dd in soup.select("#infobox_content dd")]
+    if f"{PEOPLE} Mal x {SERVICE}" not in values:
+        raise QueryError("业务或数量不匹配")
+    return values
 
 
 def location_fields(soup):
-    info = soup.select_one("#infobox_content")
-    if not info or SERVICE not in info.get_text(" ", strip=True):
-        raise QueryError("地点页业务不匹配")
+    selection(soup)
     matches = [
         form for form in soup.select('form[method="post"]')
         if any(dd.get_text(strip=True).split(",")[0] == PLACE for dd in form.select("dd"))
@@ -75,10 +81,8 @@ def location_fields(soup):
 
 
 def slots(soup) -> list[datetime]:
-    info = soup.select_one("#infobox_content")
-    summary = info.get_text(" ", strip=True) if info else ""
-    if SERVICE not in summary or PLACE not in summary:
-        raise QueryError("时间页业务或地点不匹配")
+    if not any(value.split(",")[0] == PLACE for value in selection(soup)):
+        raise QueryError("时间页地点不匹配")
     buttons = soup.select(
         'form.suggestion_form button.suggest_btn[type="submit"]:enabled'
         ':not([aria-disabled="true"]):not([hidden])'
@@ -89,8 +93,13 @@ def slots(soup) -> list[datetime]:
         raise QueryError("时间页没有可用按钮或明确的无号提示")
     times = set()
     for button in buttons:
-        field = button.find_parent("form").select_one('input[name="date"]')
-        day = field.get("value", "") if field else ""
+        fields = {i["name"]: i.get("value", "") for i in button.find_parent("form").select("input[name]")}
+        day = fields.get("date", "")
+        # The two-person calendar currently allocates 40 minutes instead of 20.
+        if not all(fields.get(key, "").isdecimal() for key in ("start", "end")):
+            raise QueryError("缺少双人时段起止时间")
+        if int(fields["end"]) - int(fields["start"]) < 40:
+            raise QueryError("双人时段短于官网实测的 40 分钟")
         clock = button.get_text(strip=True)
         if not re.fullmatch(r"\d{8} \d{2}:\d{2}", f"{day} {clock}"):
             raise QueryError("时段字段缺失")
