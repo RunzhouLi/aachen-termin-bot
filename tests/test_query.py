@@ -5,7 +5,16 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from termin_watch.query import BASE, BERLIN, ENTRY, PLACE, SERVICE, Captcha, QueryError, query
+from termin_watch.query import (
+    BASE,
+    BERLIN,
+    ENTRY,
+    PLACE,
+    SERVICE,
+    Captcha,
+    QueryError,
+    query,
+)
 
 
 def response(html, code=200):

@@ -1,0 +1,160 @@
+import json
+from datetime import date, datetime, timedelta
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from termin_watch import monitor
+from termin_watch.monitor import State, delay, tick
+from termin_watch.query import BERLIN, Captcha, QueryError
+from termin_watch.telegram import DeliveryError, Telegram, private_chat
+
+NOW = datetime(2026, 12, 14, 9, tzinfo=BERLIN)
+CUTOFF = date(2027, 3, 10)
+FEB = datetime(2027, 2, 1, 13, 30, tzinfo=BERLIN)
+
+
+@pytest.fixture
+def state():
+    return State(NOW.timestamp())
+
+
+def test_notification_lifecycle(state, monkeypatch, tmp_path):
+    messages = []
+    eligible = [FEB, FEB + timedelta(days=36), FEB + timedelta(days=37)]
+    monkeypatch.setattr(
+        monitor, "query", Mock(side_effect=[eligible, QueryError(), eligible, [], eligible])
+    )
+    tick(state, NOW, CUTOFF, messages.append)
+    assert len(messages) == 1
+    assert "⭐ 二月优先 2027-02-01 13:30" in messages[0]
+    assert "2027-03-09" in messages[0] and "2027-03-10" not in messages[0]
+    assert "去官网手动预约" in messages[0] and "Aachen Arkaden" in messages[0]
+    path = tmp_path / "state.json"
+    state.save(path)
+    state = State(**json.loads(path.read_text()))
+    for minute in [6, 17, 23, 29]:
+        tick(state, NOW + timedelta(minutes=minute), CUTOFF, messages.append)
+    assert messages == [messages[0]] * 2
+    assert (state.successes, state.checks) == (4, 5)
+
+
+def test_send_failure_is_not_deduplicated(state, monkeypatch):
+    monkeypatch.setattr(monitor, "query", lambda: [FEB])
+    with pytest.raises(DeliveryError):
+        tick(state, NOW, CUTOFF, Mock(side_effect=DeliveryError()))
+    assert not state.notified
+    messages = []
+    tick(state, NOW + timedelta(minutes=6), CUTOFF, messages.append)
+    assert len(messages) == 1
+
+
+def test_captcha_pauses_and_alerts_once(state, monkeypatch):
+    messages = []
+    fetch = Mock(side_effect=[Captcha(), []])
+    monkeypatch.setattr(monitor, "query", fetch)
+    tick(state, NOW, CUTOFF, messages.append)
+    tick(state, NOW + timedelta(hours=4), CUTOFF, messages.append)
+    assert fetch.call_count == 1 and state.paused
+    assert len(messages) == 1 and "验证码" in messages[0]
+    state.paused = False
+    tick(state, NOW + timedelta(hours=5), CUTOFF, messages.append)
+    assert len(messages) == 2 and "恢复" in messages[1]
+
+
+def test_health_alert_and_recovery(state, monkeypatch):
+    messages = []
+    monkeypatch.setattr(monitor, "query", Mock(side_effect=[requests.Timeout(), QueryError(), []]))
+    for minutes in [0, 60, 61, 62, 90]:
+        tick(state, NOW + timedelta(minutes=minutes), CUTOFF, messages.append)
+    assert len(messages) == 2 and "失败" in messages[0] and "恢复" in messages[1]
+
+
+def test_long_silence(state, monkeypatch):
+    messages = []
+    monkeypatch.setattr(monitor, "query", list)
+    tick(state, NOW + timedelta(hours=3), CUTOFF, messages.append)
+    assert len(messages) == 2 and "失败" in messages[0] and "恢复" in messages[1]
+
+
+def test_daily_and_cutoff(state, monkeypatch):
+    messages = []
+    monkeypatch.setattr(monitor, "query", lambda: [FEB + timedelta(days=37)])
+    tick(state, NOW.replace(hour=19, minute=59), CUTOFF, messages.append)
+    # First check after downtime also reports health, isolate the daily summary.
+    messages.clear()
+    tick(state, NOW.replace(hour=20), CUTOFF, messages.append)
+    tick(state, NOW.replace(hour=20, minute=1), CUTOFF, messages.append)
+    assert len(messages) == 1 and "1 次" in messages[0] and "100.0%" in messages[0]
+    assert "2027-03-10 13:30" in messages[0]
+    tick(state, NOW + timedelta(days=1), CUTOFF, messages.append)
+    assert state.checks == 1 and not state.reported
+
+
+@pytest.mark.parametrize(
+    "hour,failures,seconds", [(5, 0, 900), (6, 0, 300), (21, 1, 600), (22, 0, 900), (2, 12, 3600)]
+)
+def test_schedule(hour, failures, seconds):
+    assert seconds <= delay(NOW.replace(hour=hour), failures) <= seconds + 30
+
+
+def test_private_start_only(monkeypatch):
+    def start(chat_id, kind):
+        return {
+            "message": {
+                "chat": {"type": kind, "id": chat_id},
+                "from": {"id": chat_id},
+                "text": "/start",
+            }
+        }
+
+    updates = [start(10, "group"), start(11, "private"), start(11, "private")]
+    monkeypatch.setattr("termin_watch.telegram.call", lambda *args, **kw: updates)
+    assert private_chat("dummy") == 11
+    updates.append(start(12, "private"))
+    with pytest.raises(DeliveryError):
+        private_chat("dummy")
+
+
+def test_token_never_in_error(monkeypatch):
+    token = "123:dummy"
+    monkeypatch.setattr(requests, "post", Mock(side_effect=requests.Timeout(token)))
+    bot = Telegram(token, 11)
+    with pytest.raises(DeliveryError) as error:
+        bot.send("test")
+    assert token not in repr(bot) and token not in str(error.value)
+
+
+def test_unreachable_alert_does_not_block_calendar(state, monkeypatch):
+    monkeypatch.setattr(monitor, "query", list)
+    with pytest.raises(DeliveryError):
+        tick(state, NOW + timedelta(hours=3), CUTOFF, Mock(side_effect=DeliveryError()))
+    assert state.successes == 1
+
+
+def test_bootstrap(monkeypatch, tmp_path, capsys):
+    from scripts import setup_telegram
+
+    config = tmp_path / "telegram.env"
+    config.write_text("TELEGRAM_BOT_TOKEN=123:dummy")
+    config.chmod(0o600)
+    monkeypatch.setattr(setup_telegram, "TOKEN_PATH", config)
+    monkeypatch.setattr(setup_telegram, "private_chat", lambda token: 42)
+    post = Mock()
+    post.return_value.json.return_value = {
+        "ok": True,
+        "result": {"message_id": 321, "chat": {"type": "private", "id": 42}},
+    }
+    monkeypatch.setattr(requests, "post", post)
+    ssh = Mock()
+    monkeypatch.setattr(setup_telegram.subprocess, "run", ssh)
+    setup_telegram.setup()
+    assert "123:dummy" not in str(ssh.call_args.args)
+    assert "TELEGRAM_CHAT_ID=42" in ssh.call_args.kwargs["input"]
+    output = capsys.readouterr()
+    assert "ok=true" in output.out and "dummy" not in str(output)
+    post.return_value.json.return_value = {"ok": False}
+    with pytest.raises(DeliveryError):
+        setup_telegram.setup()
+    assert ssh.call_count == 1
