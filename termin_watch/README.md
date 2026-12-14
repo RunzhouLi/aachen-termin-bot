@@ -1,6 +1,6 @@
 # Aachen Arkaden 居留预约监听
 
-独立进程只读取[预约官网](https://termine.staedteregion-aachen.de/auslaenderamt/select2?md=1)的 Infostelle → Beratungs- und Antragsservice ×1 → Ausländeramt Aachen - Aachen Arkaden。查到时间页即停止，不提交时段或个人资料。收到消息后请去官网手动预约，空位随时可能变化。
+独立进程只读取[预约官网](https://termine.staedteregion-aachen.de/auslaenderamt/select2?md=1)的 Infostelle → Beratungs- und Antragsservice ×1 → Ausländeramt Aachen - Aachen Arkaden。查到时间页即停止，不提交时段或个人资料。每条 Telegram 消息末尾都有官网预约入口。收到空位提醒后请去官网手动预约，空位随时可能变化。
 
 - 默认只发德国时间 **2027-03-10 之前**的新时段，突出标记 2027 年 2 月。去重按日期和分钟，成功查询证实时段已消失后，再出现可再次提醒。网络失败不清空记录，私信发送失败的时段下次仍在时会重试。
 - 每天 06:00 至 22:00 每 5 分钟查一次，其余每 15 分钟，另加 0 至 30 秒抖动。失败翻倍退避，基准间隔上限 60 分钟。验证码触发暂停和私信，重启也不会解除。

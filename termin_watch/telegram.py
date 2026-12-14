@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 
 import requests
 
+from .query import ENTRY
+
 
 class DeliveryError(Exception):
     pass
@@ -55,7 +57,7 @@ class Telegram:
             self.token,
             "sendMessage",
             chat_id=self.chat_id,
-            text=text,
+            text=f"{text}\n{ENTRY}",
             link_preview_options={"is_disabled": True},
         )
         chat = result.get("chat", {})
