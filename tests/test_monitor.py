@@ -158,3 +158,25 @@ def test_bootstrap(monkeypatch, tmp_path, capsys):
     with pytest.raises(DeliveryError):
         setup_telegram.setup()
     assert ssh.call_count == 1
+
+
+def test_every_telegram_message_has_one_booking_link(state, monkeypatch):
+    sender = Telegram("123:dummy", 42)
+    post = Mock()
+    post.return_value.json.return_value = {
+        "ok": True,
+        "result": {"message_id": 321, "chat": {"type": "private", "id": 42}},
+    }
+    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(monitor, "query", Mock(side_effect=[[FEB], QueryError(), [], Captcha()]))
+    tick(state, NOW, CUTOFF, sender.send)
+    tick(state, NOW + timedelta(minutes=6), CUTOFF, sender.send)
+    tick(state, NOW + timedelta(minutes=67), CUTOFF, sender.send)
+    tick(state, NOW + timedelta(minutes=73), CUTOFF, sender.send)
+    tick(state, NOW.replace(hour=20), CUTOFF, sender.send)
+    messages = [request.kwargs["json"]["text"] for request in post.call_args_list]
+    assert len(messages) == 5
+    url = "https://termine.staedteregion-aachen.de/auslaenderamt/select2?md=1"
+    for text, expected in zip(messages, ["二月优先", "失败", "恢复", "验证码", "日报"], strict=True):
+        assert expected in text
+        assert text.splitlines()[-1] == url and text.count(url) == 1
