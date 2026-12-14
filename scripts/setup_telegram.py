@@ -33,7 +33,10 @@ def setup():
         "Aachen Arkaden 预约监听测试。此私聊已连接，请在收到空位提醒后去官网手动预约。"
     )
     print(f"Telegram sendMessage ok=true message_id={message_id}", flush=True)
-    config = f"TELEGRAM_BOT_TOKEN={token}\nTELEGRAM_CHAT_ID={bot.chat_id}\nCUTOFF_DATE=2027-03-10\n"
+    config = (
+        f"TELEGRAM_BOT_TOKEN={token}\nTELEGRAM_CHAT_ID={bot.chat_id}\n"
+        "CUTOFF_DATE=2027-03-10\nINTERVAL_MIN_SECONDS=60\nINTERVAL_MAX_SECONDS=120\n"
+    )
     subprocess.run(
         ["ssh", "-T", "-o", "BatchMode=yes", "personal", INSTALL],
         input=config,

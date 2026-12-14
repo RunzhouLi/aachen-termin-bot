@@ -18,6 +18,7 @@ from .telegram import DeliveryError, Telegram
 logger = logging.getLogger(__name__)
 DATA = Path("/data")
 CONFIG = Path("/run/termin.env")
+DEFAULT_INTERVAL = (60, 120)
 
 
 @dataclass
@@ -42,9 +43,25 @@ class State:
         tmp.replace(path)
 
 
-def delay(now, failures):
-    base = 300 if 6 <= now.hour < 22 else 900
-    return min(3600, base * 2 ** min(failures, 4)) + random.randint(0, 30)
+def read_interval(config):
+    lower = int(config.get("INTERVAL_MIN_SECONDS", DEFAULT_INTERVAL[0]))
+    upper = int(config.get("INTERVAL_MAX_SECONDS", DEFAULT_INTERVAL[1]))
+    if lower < 60 or upper < lower:
+        raise ValueError("查询间隔至少 60 秒，最大值不能低于最小值")
+    return lower, upper
+
+
+def delay(failures, interval=DEFAULT_INTERVAL):
+    if not failures:
+        return random.randint(*interval)
+    # Keep the existing five-minute backoff base even with faster successful checks.
+    return min(3600, 300 * 2 ** min(failures, 4)) + random.randint(0, 30)
+
+
+def next_wait(state, now, poll):
+    if state.paused:
+        return poll
+    return min(poll, max(0, state.next_query - now))
 
 
 def notify_slots(state, slots, now, cutoff, send):
@@ -59,7 +76,8 @@ def notify_slots(state, slots, now, cutoff, send):
         state.notified.extend(batch)
 
 
-def check(state, now, cutoff, send):
+def check(state, now, cutoff, send, interval):
+    logger.info("query start people=%s", PEOPLE)
     state.checks += 1
     try:
         available = query()
@@ -72,10 +90,10 @@ def check(state, now, cutoff, send):
             state.failures,
             str(exc) if isinstance(exc, QueryError) else type(exc).__name__,
         )
-        state.next_query = now.timestamp() + delay(now, state.failures)
+        state.next_query = now.timestamp() + delay(state.failures)
         return
 
-    state.next_query = now.timestamp() + delay(now, 0)
+    state.next_query = now.timestamp() + delay(0, interval)
     state.successes += 1
     state.failures = 0
     state.failed_since = 0
@@ -109,7 +127,7 @@ def health(state, now, send):
         state.alert = "outage"
 
 
-def tick(state, now, cutoff, send):
+def tick(state, now, cutoff, send, interval=DEFAULT_INTERVAL):
     if state.day != now.date().isoformat():
         state.day = now.date().isoformat()
         state.checks = state.successes = 0
@@ -121,7 +139,7 @@ def tick(state, now, cutoff, send):
     finally:
         # A failed Telegram health alert must not stall the calendar.
         if due:
-            check(state, now, cutoff, send)
+            check(state, now, cutoff, send, interval)
     if due:
         health(state, now, send)
 
@@ -138,6 +156,7 @@ def tick(state, now, cutoff, send):
 
 def main():
     config = dotenv_values(CONFIG, interpolate=False)
+    interval = read_interval(config)
     bot = Telegram(config["TELEGRAM_BOT_TOKEN"], int(config["TELEGRAM_CHAT_ID"]))
     cutoff = date.fromisoformat(config.get("CUTOFF_DATE", "2027-03-10"))
     logging.basicConfig(
@@ -150,8 +169,17 @@ def main():
     )
     path = DATA / "state.json"
     state = State(**json.loads(path.read_text())) if path.exists() else State(time.time())
+    # Replace a pending legacy daytime or night delay, never an active backoff.
+    if (
+        state.last_success
+        and not state.failures
+        and not state.paused
+        and not interval[0] <= state.next_query - state.last_success <= interval[1]
+    ):
+        state.next_query = state.last_success + delay(0, interval)
+        state.save(path)
     heartbeat = Path("/tmp/heartbeat")
-    logger.info("watch started cutoff=%s paused=%s", cutoff, state.paused)
+    logger.info("watch started cutoff=%s paused=%s interval=%s", cutoff, state.paused, interval)
     stopped = Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     while not stopped.is_set():
@@ -164,14 +192,14 @@ def main():
         before = asdict(state)
         wait = 10
         try:
-            tick(state, datetime.now(BERLIN), cutoff, bot.send)
+            tick(state, datetime.now(BERLIN), cutoff, bot.send, interval)
         except DeliveryError as exc:
             logger.warning("%s", exc)
             wait = 60
         if before != asdict(state):
             state.save(path)
         heartbeat.touch()
-        stopped.wait(wait)
+        stopped.wait(next_wait(state, time.time(), wait))
 
 
 if __name__ == "__main__":
