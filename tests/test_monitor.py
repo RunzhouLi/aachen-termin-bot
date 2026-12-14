@@ -179,4 +179,5 @@ def test_every_telegram_message_has_one_booking_link(state, monkeypatch):
     url = "https://termine.staedteregion-aachen.de/auslaenderamt/select2?md=1"
     for text, expected in zip(messages, ["二月优先", "失败", "恢复", "验证码", "日报"], strict=True):
         assert expected in text
+        assert "2 人" in text and "数量选为 2" in text
         assert text.splitlines()[-1] == url and text.count(url) == 1
